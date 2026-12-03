@@ -26,6 +26,7 @@ export interface Evento {
   estado: string;
   motivo_abandono: string | null;
   usuario_id: string;
+  obra_id?: string | null;
 }
 
 export interface Tema {
@@ -58,5 +59,11 @@ export interface Avance {
 export interface Configuracion {
   id: string;
   valor: string;
+}
+
+export interface Obra {
+  id: string;
+  codigo: string;
+  descripcion: string;
 }
 

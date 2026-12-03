@@ -4,12 +4,12 @@ import {
   Plus, Search, FileText, Settings, History, LogOut, 
   ChevronRight, Calendar, User, Tag, CheckCircle2, 
   Trash2, Edit3, Save, X, ArrowLeft, Download, ShieldCheck,
-  Menu, Image as ImageIcon, Camera, ImagePlus
+  Menu, Image as ImageIcon, Camera, ImagePlus, Building2
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { supabase } from './lib/supabase';
-import type { Evento, Seguimiento, Tema, Avance, Usuario, Categoria, Estado } from './types';
+import type { Evento, Seguimiento, Tema, Avance, Usuario, Categoria, Estado, Obra } from './types';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -108,6 +108,7 @@ export default function App() {
   const [events, setEvents] = useState<Evento[]>([]);
   const [categories, setCategories] = useState<Categoria[]>([]);
   const [states, setStates] = useState<Estado[]>([]);
+  const [obras, setObras] = useState<Obra[]>([]);
   const [followUps, setFollowUps] = useState<Tema[]>([]); 
   const [avances, setAvances] = useState<Avance[]>([]); 
   const [reportIntro, setReportIntro] = useState<string>("Introducción: El presente documento muestra el progreso de las diversas líneas de gestión en las que participo. Los elementos han sido categorizados y sus avances ordenados por fecha estimada de finalización (de la más lejana a la más próxima), con el objetivo de optimizar el seguimiento mediante la generación alertas automáticas que garanticen la trazabilidad de cada proceso.");
@@ -137,15 +138,17 @@ export default function App() {
     setDataLoading(true);
     try {
       // 1. Cargamos datos que no dependen de la sesión de forma paralela
-      const [{ data: cats }, { data: sts }, { data: configs }, { data: allUsers }] = await Promise.all([
+      const [{ data: cats }, { data: sts }, { data: configs }, { data: allUsers }, { data: obrasData }] = await Promise.all([
         supabase.from('categorias').select('*'),
         supabase.from('estado').select('*'),
         supabase.from('configuracion').select('*').then(res => res, () => ({ data: null })),
-        supabase.from('usuarios').select('id, nombre, correo').then(res => res, () => ({ data: null }))
+        supabase.from('usuarios').select('id, nombre, correo').then(res => res, () => ({ data: null })),
+        supabase.from('obras').select('*').order('codigo', { ascending: true }).then(res => res, () => ({ data: null }))
       ]);
       
       setCategories(cats || []);
       setStates(sts || []);
+      setObras(obrasData || []);
 
       if (configs) {
         const intro = configs.find(c => c.id === 'report_intro');
@@ -443,24 +446,32 @@ export default function App() {
     });
 
     const groupedData: { [key: string]: typeof dataWithDates } = dataWithDates.reduce((acc: any, ev) => {
-      if (!acc[ev.categoria]) acc[ev.categoria] = [];
-      acc[ev.categoria].push(ev);
+      const obraObj = obras.find(o => o.id === ev.obra_id);
+      const obraLabel = obraObj ? `${obraObj.codigo} - ${obraObj.descripcion}` : 'Sin Obra Asignada';
+      if (!acc[obraLabel]) acc[obraLabel] = [];
+      acc[obraLabel].push(ev);
       return acc;
     }, {});
 
-    for (const cat of Object.keys(groupedData).sort()) {
-      const eventsInCat = groupedData[cat].sort((a, b) => {
+    const sortedObraKeys = Object.keys(groupedData).sort((a, b) => {
+      if (a === 'Sin Obra Asignada') return 1;
+      if (b === 'Sin Obra Asignada') return -1;
+      return a.localeCompare(b);
+    });
+
+    for (const obraGroup of sortedObraKeys) {
+      const eventsInObra = groupedData[obraGroup].sort((a, b) => {
         if (!a.latestEstimate && !b.latestEstimate) return 0;
         if (!a.latestEstimate) return 1;
         if (!b.latestEstimate) return -1;
         return new Date(b.latestEstimate).getTime() - new Date(a.latestEstimate).getTime();
       });
 
-      // Cada categoría comienza en una página nueva
+      // Cada obra comienza en una página nueva
       doc.addPage(); 
       currentY = 20;
 
-      // Encabezado estilizado de Categoría
+      // Encabezado estilizado de Obra
       doc.setFillColor(238, 242, 255); // indigo-50
       doc.setDrawColor(199, 210, 254); // indigo-200
       doc.setLineWidth(0.3);
@@ -469,11 +480,11 @@ export default function App() {
       doc.setFontSize(11);
       doc.setFont("helvetica", "bold");
       doc.setTextColor(67, 56, 202); // indigo-700
-      doc.text(`CATEGORÍA: ${cat.toUpperCase()}`, 18, currentY + 6.8);
+      doc.text(`OBRA: ${obraGroup.toUpperCase()}`, 18, currentY + 6.8);
       currentY += 16;
 
-      for (let evIdx = 0; evIdx < eventsInCat.length; evIdx++) {
-        const ev = eventsInCat[evIdx];
+      for (let evIdx = 0; evIdx < eventsInObra.length; evIdx++) {
+        const ev = eventsInObra[evIdx];
         ensureSpace(24);
 
         // Título del Evento
@@ -484,7 +495,7 @@ export default function App() {
         doc.text(splitEvTitle, 14, currentY);
         currentY += (splitEvTitle.length * 4.8) + 1;
 
-        // Metadatos continuos del Evento con badge de estado
+        // Metadatos continuos del Evento con badge de estado y categoría
         doc.setFontSize(8);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(100, 116, 139);
@@ -496,9 +507,10 @@ export default function App() {
         doc.setFont("helvetica", "normal");
         doc.setTextColor(71, 85, 105);
         const estFin = ev.fecha_cierre ? format(new Date(ev.fecha_cierre), 'dd/MM/yyyy') : 'Sin definir';
-        const evMeta = `|  Supervisor: ${ev.supervisor || 'No asignado'}  |  Inicio: ${format(new Date(ev.fecha_inicio), 'dd/MM/yyyy')}  |  Fin: ${estFin}`;
-        doc.text(evMeta, evMetaX, currentY);
-        currentY += 5.5;
+        const evMeta = `|  Categoría: ${ev.categoria || 'General'}  |  Supervisor: ${ev.supervisor || 'No asignado'}  |  Inicio: ${format(new Date(ev.fecha_inicio), 'dd/MM/yyyy')}  |  Fin: ${estFin}`;
+        const splitMeta = doc.splitTextToSize(evMeta, 196 - evMetaX);
+        doc.text(splitMeta, evMetaX, currentY);
+        currentY += (splitMeta.length * 4) + 1.5;
 
         // Descripción del Evento
         if (ev.descripcion) {
@@ -687,8 +699,8 @@ export default function App() {
           currentY += 5;
         }
 
-        // Línea divisoria tenue entre eventos de la misma categoría
-        if (evIdx < eventsInCat.length - 1) {
+        // Línea divisoria tenue entre eventos de la misma obra
+        if (evIdx < eventsInObra.length - 1) {
           ensureSpace(6);
           doc.setDrawColor(226, 232, 240); // slate-200
           doc.setLineWidth(0.3);
@@ -744,28 +756,53 @@ export default function App() {
     return format(sorted[0].date, 'dd/MM');
   };
 
+  const obrasMap = useMemo(() => {
+    const map: { [id: string]: Obra } = {};
+    obras.forEach(o => {
+      map[o.id] = o;
+    });
+    return map;
+  }, [obras]);
+
+  const getObraLabel = (obraId?: string | null) => {
+    if (!obraId) return 'Sin Obra Asignada';
+    const obra = obrasMap[obraId];
+    if (!obra) return 'Sin Obra Asignada';
+    return `${obra.codigo} - ${obra.descripcion}`;
+  };
+
   const filteredEvents = useMemo(() => {
     return events.filter(ev => {
       const search = searchTerm.toLowerCase();
+      const obraText = getObraLabel(ev.obra_id).toLowerCase();
       
       const matchesSearch = ev.titulo.toLowerCase().includes(search) || 
                            ev.descripcion.toLowerCase().includes(search) ||
                            ev.categoria.toLowerCase().includes(search) ||
-                           ev.supervisor.toLowerCase().includes(search);
+                           ev.supervisor.toLowerCase().includes(search) ||
+                           obraText.includes(search);
       
       if (view === 'history') return matchesSearch && ev.estado === 'FINALIZADO';
       return matchesSearch && ev.estado !== 'FINALIZADO';
     });
-  }, [events, searchTerm, view]);
+  }, [events, searchTerm, view, obrasMap]);
 
   const groupedEvents = useMemo(() => {
     return filteredEvents.reduce((acc: { [key: string]: Evento[] }, event) => {
-      const cat = event.categoria || 'Sin Categoría';
-      if (!acc[cat]) acc[cat] = [];
-      acc[cat].push(event);
+      const obraGroup = getObraLabel(event.obra_id);
+      if (!acc[obraGroup]) acc[obraGroup] = [];
+      acc[obraGroup].push(event);
       return acc;
     }, {});
-  }, [filteredEvents]);
+  }, [filteredEvents, obrasMap]);
+
+  const sortedObraGroups = useMemo(() => {
+    return Object.keys(groupedEvents).sort((a, b) => {
+      if (a === 'Sin Obra Asignada') return 1;
+      if (b === 'Sin Obra Asignada') return -1;
+      return a.localeCompare(b);
+    });
+  }, [groupedEvents]);
 
   const deleteEvent = async (id: string) => {
     if (!window.confirm("¿Estás seguro de que deseas eliminar este registro permanentemente? Esta acción no se puede deshacer y eliminará también toda su bitácora.")) return;
@@ -912,6 +949,7 @@ export default function App() {
                 onBack={() => { setSelectedEventId(null); fetchInitialData(); }} 
                 categories={categories} 
                 states={states}
+                obras={obras}
                 fetchInitialData={fetchInitialData}
                 currentUser={user}
               />
@@ -952,17 +990,18 @@ export default function App() {
                 {/* Main List */}
                 <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
                    <div className="md:hidden divide-y divide-slate-100">
-                     {Object.keys(groupedEvents).sort().map(cat => (
-                       <div key={cat} className="flex flex-col">
-                         <div className="bg-slate-50 px-4 py-2 text-[10px] font-black text-indigo-600 uppercase tracking-widest border-y border-slate-100">
-                           {cat}
+                     {sortedObraGroups.map(obraGroup => (
+                       <div key={obraGroup} className="flex flex-col">
+                         <div className="bg-slate-50 px-4 py-2 text-[10px] font-black text-indigo-600 uppercase tracking-widest border-y border-slate-100 flex items-center gap-1.5">
+                           <Building2 className="w-3.5 h-3.5 shrink-0" />
+                           <span className="truncate">{obraGroup}</span>
                          </div>
-                         {groupedEvents[cat].map((ev) => (
+                         {groupedEvents[obraGroup].map((ev) => (
                            <div key={ev.id} className="p-4 hover:bg-slate-50 active:bg-slate-100 transition-colors" onClick={() => setSelectedEventId(ev.id)}>
                              <div className="flex justify-between items-start mb-2">
-                               <div className="flex items-center gap-2">
+                               <div className="flex items-center gap-2 min-w-0">
                                  {hasUrgentFollowUp(ev.id) && (
-                                   <div className="flex items-center gap-1.5" title="Urgente">
+                                   <div className="flex items-center gap-1.5 shrink-0" title="Urgente">
                                      <div className="flex h-2 w-2 relative">
                                         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
                                         <span className="relative inline-flex rounded-full h-2 w-2 bg-red-600 shadow-[0_0_8px_rgba(220,38,38,0.5)]"></span>
@@ -972,7 +1011,7 @@ export default function App() {
                                  )}
                                  <h3 className="font-bold text-slate-900 line-clamp-1">{ev.titulo}</h3>
                                </div>
-                               <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                               <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase shrink-0 ${
                                  ev.estado === 'FINALIZADO' ? 'bg-emerald-100 text-emerald-800' : 
                                  ev.estado === 'EN PROCESO' ? 'bg-amber-100 text-amber-800' : 
                                  ev.estado === 'ABANDONADO' ? 'bg-rose-100 text-rose-800' : 
@@ -981,12 +1020,15 @@ export default function App() {
                                  {ev.estado}
                                </span>
                              </div>
-                             <div className="flex justify-between items-center text-[11px] text-slate-500">
-                               <div className="flex items-center gap-2">
-                                 <User className="w-3 h-3" />
-                                 <span className="truncate max-w-[100px]">{ev.supervisor}</span>
+                             <div className="flex justify-between items-center text-[11px] text-slate-500 gap-2">
+                               <div className="flex items-center gap-2 min-w-0">
+                                 <Tag className="w-3 h-3 shrink-0 text-slate-400" />
+                                 <span className="truncate max-w-[110px] text-slate-600 font-medium">{ev.categoria}</span>
+                                 <span className="text-slate-300">•</span>
+                                 <User className="w-3 h-3 shrink-0" />
+                                 <span className="truncate max-w-[90px]">{ev.supervisor}</span>
                                </div>
-                               <div className="flex items-center gap-2">
+                               <div className="flex items-center gap-1.5 shrink-0">
                                  <Calendar className="w-3 h-3" />
                                  <span>{format(new Date(ev.fecha_inicio), 'dd/MM/yy')}</span>
                                </div>
@@ -1002,20 +1044,27 @@ export default function App() {
                        <thead className="bg-slate-50 border-b border-slate-200">
                          <tr className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
                            <th className="px-6 py-4">Título del Evento</th>
+                           <th className="px-6 py-4">Categoría</th>
                            <th className="px-6 py-4">Supervisor</th>
                            <th className="px-6 py-4">Estado</th>
                            <th className="px-6 py-4">Inicio</th>
                            <th className="px-6 py-4 text-right">Acciones</th>
                          </tr>
                        </thead>
-                       {Object.keys(groupedEvents).sort().map(cat => (
-                         <tbody key={cat} className="text-sm text-slate-600">
-                           <tr className="bg-slate-50/50 border-y border-slate-200/50">
-                             <td colSpan={5} className="px-6 py-2 text-[10px] font-black text-indigo-600 uppercase tracking-widest">
-                               {cat}
+                       {sortedObraGroups.map(obraGroup => (
+                         <tbody key={obraGroup} className="text-sm text-slate-600">
+                           <tr className="bg-slate-50/70 border-y border-slate-200/70">
+                             <td colSpan={6} className="px-6 py-2.5 text-[11px] font-black text-indigo-600 uppercase tracking-widest">
+                               <div className="flex items-center gap-2">
+                                 <Building2 className="w-3.5 h-3.5" />
+                                 <span>{obraGroup}</span>
+                                 <span className="ml-1 text-[10px] font-bold bg-indigo-100/80 text-indigo-700 px-2 py-0.5 rounded-full">
+                                   {groupedEvents[obraGroup].length}
+                                 </span>
+                               </div>
                              </td>
                            </tr>
-                           {groupedEvents[cat].map((ev, idx) => (
+                           {groupedEvents[obraGroup].map((ev, idx) => (
                              <tr key={ev.id} className={`${idx % 2 !== 0 ? 'bg-slate-50/50' : 'bg-white'} border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors`}>
                                <td className="px-6 py-4 font-medium text-slate-900 max-w-xs truncate">
                                  <div className="flex items-center gap-2">
@@ -1031,6 +1080,7 @@ export default function App() {
                                    {ev.titulo}
                                  </div>
                                </td>
+                               <td className="px-6 py-4 text-xs font-semibold text-slate-500">{ev.categoria}</td>
                                <td className="px-6 py-4">{ev.supervisor}</td>
                                <td className="px-6 py-4">
                                  <span className={`px-2 py-1 rounded-full text-[10px] font-bold uppercase ${
@@ -1088,6 +1138,7 @@ export default function App() {
             onClose={() => setIsModalOpen(false)} 
             categories={categories} 
             states={states} 
+            obras={obras}
             userId={user.id}
             onSuccess={() => { setIsModalOpen(false); fetchInitialData(); }}
           />
@@ -1098,6 +1149,7 @@ export default function App() {
         isOpen={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}
         categories={categories}
+        obras={obras}
         events={filteredEvents}
         onExport={(data) => exportPDF(view === 'dashboard' ? 'Informe de Estado de Gestión' : 'Eventos Finalizados', data)}
       />
@@ -1105,8 +1157,9 @@ export default function App() {
   );
 }
 
-function ExportModal({ isOpen, onClose, categories, events, onExport }: any) {
-  const [mode, setMode] = useState<'all' | 'category' | 'individual'>('all');
+function ExportModal({ isOpen, onClose, categories, obras, events, onExport }: any) {
+  const [mode, setMode] = useState<'all' | 'obra' | 'category' | 'individual'>('all');
+  const [selectedObras, setSelectedObras] = useState<string[]>([]);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
 
@@ -1114,7 +1167,12 @@ function ExportModal({ isOpen, onClose, categories, events, onExport }: any) {
 
   const handleExport = () => {
     let filtered = events;
-    if (mode === 'category') {
+    if (mode === 'obra') {
+      filtered = events.filter((e: any) => {
+        const key = e.obra_id || '__sin_obra__';
+        return selectedObras.includes(key);
+      });
+    } else if (mode === 'category') {
       filtered = events.filter((e: any) => selectedCategories.includes(e.categoria));
     } else if (mode === 'individual') {
       filtered = events.filter((e: any) => selectedEvents.includes(e.id));
@@ -1129,6 +1187,12 @@ function ExportModal({ isOpen, onClose, categories, events, onExport }: any) {
     onClose();
   };
 
+  const toggleObra = (obraId: string) => {
+    setSelectedObras(prev =>
+      prev.includes(obraId) ? prev.filter(o => o !== obraId) : [...prev, obraId]
+    );
+  };
+
   const toggleCategory = (cat: string) => {
     setSelectedCategories(prev => 
       prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
@@ -1140,6 +1204,8 @@ function ExportModal({ isOpen, onClose, categories, events, onExport }: any) {
       prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]
     );
   };
+
+  const hasUnassignedObraEvents = events.some((e: any) => !e.obra_id);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
@@ -1156,8 +1222,8 @@ function ExportModal({ isOpen, onClose, categories, events, onExport }: any) {
         </div>
 
         <div className="p-6 flex-1 overflow-y-auto space-y-6">
-          <div className="grid grid-cols-3 gap-2">
-            {(['all', 'category', 'individual'] as const).map((m) => (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(['all', 'obra', 'category', 'individual'] as const).map((m) => (
               <button
                 key={m}
                 onClick={() => setMode(m)}
@@ -1167,12 +1233,51 @@ function ExportModal({ isOpen, onClose, categories, events, onExport }: any) {
                     : 'border-slate-100 bg-slate-50 text-slate-400 hover:border-slate-200'
                 }`}
               >
-                {m === 'all' ? 'Todos' : m === 'category' ? 'Categoría' : 'Individual'}
+                {m === 'all' ? 'Todos' : m === 'obra' ? 'Obra' : m === 'category' ? 'Categoría' : 'Individual'}
               </button>
             ))}
           </div>
 
           <AnimatePresence mode="wait">
+            {mode === 'obra' && (
+              <motion.div key="obra-selection" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="space-y-2">
+                <label className="text-[11px] font-bold text-slate-500 uppercase">Seleccionar Obras</label>
+                <div className="grid grid-cols-1 gap-2 max-h-60 overflow-y-auto pr-2">
+                  {(obras || []).map((obra: Obra) => (
+                    <button
+                      key={obra.id}
+                      onClick={() => toggleObra(obra.id)}
+                      className={`flex items-center gap-3 p-3 rounded-xl border text-left text-sm font-medium transition-all ${
+                        selectedObras.includes(obra.id)
+                          ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className={`shrink-0 w-4 h-4 rounded border flex items-center justify-center text-white ${selectedObras.includes(obra.id) ? 'bg-indigo-500 border-indigo-500' : 'border-slate-300'}`}>
+                        {selectedObras.includes(obra.id) && <Plus className="w-3 h-3" />}
+                      </div>
+                      <span className="truncate">{obra.codigo} - {obra.descripcion}</span>
+                    </button>
+                  ))}
+                  {hasUnassignedObraEvents && (
+                    <button
+                      onClick={() => toggleObra('__sin_obra__')}
+                      className={`flex items-center gap-3 p-3 rounded-xl border text-left text-sm font-medium transition-all ${
+                        selectedObras.includes('__sin_obra__')
+                          ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className={`shrink-0 w-4 h-4 rounded border flex items-center justify-center text-white ${selectedObras.includes('__sin_obra__') ? 'bg-indigo-500 border-indigo-500' : 'border-slate-300'}`}>
+                        {selectedObras.includes('__sin_obra__') && <Plus className="w-3 h-3" />}
+                      </div>
+                      <span className="truncate italic">Sin Obra Asignada</span>
+                    </button>
+                  )}
+                </div>
+              </motion.div>
+            )}
+
             {mode === 'category' && (
               <motion.div key="cat-selection" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="space-y-2">
                 <label className="text-[11px] font-bold text-slate-500 uppercase">Seleccionar Categorías</label>
@@ -1304,7 +1409,7 @@ function EventCard({ event, onClick, index }: { event: Evento, onClick: () => vo
   );
 }
 
-function EventModal({ onClose, categories, states, userId, onSuccess }: any) {
+function EventModal({ onClose, categories, states, obras, userId, onSuccess }: any) {
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: any) => {
@@ -1315,6 +1420,7 @@ function EventModal({ onClose, categories, states, userId, onSuccess }: any) {
       id: crypto.randomUUID(),
       fecha_inicio: fd.get('fecha_inicio'),
       categoria: fd.get('categoria'),
+      obra_id: (fd.get('obra_id') as string) || null,
       titulo: fd.get('titulo'),
       descripcion: fd.get('descripcion'),
       fecha_cierre: fd.get('fecha_cierre') || null,
@@ -1350,19 +1456,35 @@ function EventModal({ onClose, categories, states, userId, onSuccess }: any) {
           <div className="md:col-span-2">
             <Input name="titulo" label="Título del Evento" placeholder="Ej: Auditoría de Seguridad Anual" required />
           </div>
+          <div className="flex flex-col gap-1 w-full">
+            <label className="text-[11px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">Obra</label>
+            <select
+              name="obra_id"
+              required
+              defaultValue=""
+              className="w-full bg-slate-50 border border-slate-200 rounded-md py-2 px-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all cursor-pointer text-slate-800"
+            >
+              <option value="">Seleccionar obra...</option>
+              {(obras || []).map((o: Obra) => (
+                <option key={o.id} value={o.id}>
+                  {o.codigo} - {o.descripcion}
+                </option>
+              ))}
+            </select>
+          </div>
           <Select name="categoria" label="Categoría" options={categories} required />
           <Input name="supervisor" label="Supervisor" placeholder="Nombre del supervisor" required />
           <Input name="fecha_inicio" label="Fecha de Inicio" type="date" required defaultValue={format(new Date(), 'yyyy-MM-dd')} />
           <Input name="fecha_cierre" label="Fecha Estimada Cierre" type="date" />
+          <Select name="estado" label="Estado Inicial" options={states} defaultValue="PENDIENTE" required />
           <div className="md:col-span-2">
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-500 uppercase">Descripción</label>
               <textarea name="descripcion" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm h-20 resize-none outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Detalles generales del evento..." required></textarea>
             </div>
           </div>
-          <Select name="estado" label="Estado Inicial" options={states} defaultValue="PENDIENTE" required />
-          <div className="flex items-end">
-            <Button type="submit" disabled={loading} className="w-full h-10 font-bold bg-indigo-600 text-white shadow-md">
+          <div className="md:col-span-2 flex justify-end">
+            <Button type="submit" disabled={loading} className="w-full md:w-auto px-6 h-10 font-bold bg-indigo-600 text-white shadow-md">
               {loading ? 'Guardando...' : 'Guardar Evento'}
             </Button>
           </div>
@@ -1372,7 +1494,7 @@ function EventModal({ onClose, categories, states, userId, onSuccess }: any) {
   );
 }
 
-function EventDetail({ id, onBack, categories, states, fetchInitialData, currentUser }: any) {
+function EventDetail({ id, onBack, categories, states, obras, fetchInitialData, currentUser }: any) {
   const [event, setEvent] = useState<Evento | null>(null);
   const [followUps, setFollowUps] = useState<Tema[]>([]);
   const [avances, setAvances] = useState<Avance[]>([]);
@@ -1496,13 +1618,20 @@ function EventDetail({ id, onBack, categories, states, fetchInitialData, current
     const fd = new FormData(e.target);
     const payload = {
       titulo: fd.get('titulo'),
+      obra_id: (fd.get('obra_id') as string) || null,
       descripcion: fd.get('descripcion'),
       estado: fd.get('estado'),
       supervisor: fd.get('supervisor'),
       fecha_inicio: fd.get('fecha_inicio'),
       fecha_cierre: fd.get('fecha_cierre') || null
     };
-    await supabase.from('eventos').update(payload).eq('id', id);
+    const { error } = await supabase.from('eventos').update(payload).eq('id', id);
+    if (error) {
+      alert("Error al actualizar el registro: " + error.message);
+      return;
+    }
+    await fetchDetail();
+    await fetchInitialData();
     alert("Registro actualizado correctamente");
   };
 
@@ -1519,6 +1648,8 @@ function EventDetail({ id, onBack, categories, states, fetchInitialData, current
     </div>
   );
 
+  const eventObra = (obras || []).find((o: Obra) => o.id === event.obra_id);
+
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col gap-6 md:gap-10">
       <div className="flex items-center gap-4 md:gap-6">
@@ -1527,8 +1658,15 @@ function EventDetail({ id, onBack, categories, states, fetchInitialData, current
         </button>
         <div className="min-w-0">
           <h2 className="text-xl md:text-3xl font-black tracking-tight text-slate-900 leading-tight mb-1 md:mb-2 truncate">{event.titulo}</h2>
-          <div className="flex items-center gap-2 text-[10px] md:text-xs font-bold text-slate-400 uppercase tracking-widest">
-            <div className="w-2 h-2 bg-indigo-500 rounded-full" /> {event.categoria}
+          <div className="flex items-center gap-3 flex-wrap text-[10px] md:text-xs font-bold text-slate-400 uppercase tracking-widest">
+            <span className="flex items-center gap-2">
+              <div className="w-2 h-2 bg-indigo-500 rounded-full" /> {event.categoria}
+            </span>
+            {eventObra && (
+              <span className="flex items-center gap-1.5 bg-indigo-50 text-indigo-700 px-2.5 py-0.5 rounded-full">
+                <Building2 className="w-3 h-3" /> {eventObra.codigo} - {eventObra.descripcion}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -1539,6 +1677,22 @@ function EventDetail({ id, onBack, categories, states, fetchInitialData, current
             <h3 className="text-base md:text-lg font-bold text-slate-900 mb-6 border-b border-slate-100 pb-3">Editar Datos</h3>
             <form onSubmit={handleUpdate} className="flex flex-col gap-4 relative z-10">
               <Input name="titulo" label="Título" defaultValue={event.titulo} />
+              <div className="flex flex-col gap-1 w-full">
+                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">Obra</label>
+                <select
+                  key={event.obra_id || 'no-obra'}
+                  name="obra_id"
+                  defaultValue={event.obra_id || ''}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-md py-2 px-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all cursor-pointer text-slate-800"
+                >
+                  <option value="">Sin obra asignada</option>
+                  {(obras || []).map((o: Obra) => (
+                    <option key={o.id} value={o.id}>
+                      {o.codigo} - {o.descripcion}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Select name="estado" label="Estado" options={states} defaultValue={event.estado} />
                 <Input name="supervisor" label="Supervisor" defaultValue={event.supervisor} />
@@ -2399,16 +2553,114 @@ function FollowUpModal({ eventId, states, onClose, onSuccess, followUp, currentU
 
 function ConfigView({ categories, fetchInitialData, reportIntro, setReportIntro, reportTitle, setReportTitle, reportLogoUrl, setReportLogoUrl }: any) {
   const [users, setUsers] = useState<Usuario[]>([]);
+  const [obras, setObras] = useState<Obra[]>([]);
   const [loading, setLoading] = useState(false);
   const [introText, setIntroText] = useState(reportIntro);
   const [titleText, setTitleText] = useState(reportTitle);
   const [logoPreview, setLogoPreview] = useState(reportLogoUrl);
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
+
+  // Gestión de Obras state
+  const [obraCodigo, setObraCodigo] = useState('');
+  const [obraDescripcion, setObraDescripcion] = useState('');
+  const [editingObraId, setEditingObraId] = useState<string | null>(null);
+  const [savingObra, setSavingObra] = useState(false);
+  const [confirmDeleteObraId, setConfirmDeleteObraId] = useState<string | null>(null);
+  const [obraFeedback, setObraFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   
+  const fetchObras = async () => {
+    const { data, error } = await supabase
+      .from('obras')
+      .select('*')
+      .order('codigo', { ascending: true });
+    if (!error) {
+      setObras(data || []);
+    }
+  };
+
   useEffect(() => {
     supabase.from('usuarios').select('*').then(({ data }) => setUsers(data || []));
+    fetchObras();
   }, []);
+
+  const handleSaveObra = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!obraCodigo.trim() || !obraDescripcion.trim()) return;
+    setSavingObra(true);
+    setObraFeedback(null);
+
+    try {
+      if (editingObraId) {
+        const { error } = await supabase
+          .from('obras')
+          .update({
+            codigo: obraCodigo.trim(),
+            descripcion: obraDescripcion.trim()
+          })
+          .eq('id', editingObraId);
+
+        if (error) throw error;
+        setObraFeedback({ type: 'success', message: 'Obra actualizada correctamente.' });
+      } else {
+        const { error } = await supabase
+          .from('obras')
+          .insert({
+            id: crypto.randomUUID(),
+            codigo: obraCodigo.trim(),
+            descripcion: obraDescripcion.trim()
+          });
+
+        if (error) throw error;
+        setObraFeedback({ type: 'success', message: 'Obra registrada correctamente.' });
+      }
+
+      setObraCodigo('');
+      setObraDescripcion('');
+      setEditingObraId(null);
+      await fetchObras();
+      await fetchInitialData();
+    } catch (err: any) {
+      setObraFeedback({ type: 'error', message: err.message || 'Error al guardar la obra.' });
+    } finally {
+      setSavingObra(false);
+    }
+  };
+
+  const handleStartEditObra = (obra: Obra) => {
+    setEditingObraId(obra.id);
+    setObraCodigo(obra.codigo || '');
+    setObraDescripcion(obra.descripcion || '');
+    setConfirmDeleteObraId(null);
+    setObraFeedback(null);
+  };
+
+  const handleCancelEditObra = () => {
+    setEditingObraId(null);
+    setObraCodigo('');
+    setObraDescripcion('');
+    setObraFeedback(null);
+  };
+
+  const handleDeleteObra = async (obraId: string) => {
+    setSavingObra(true);
+    setObraFeedback(null);
+    try {
+      const { error } = await supabase.from('obras').delete().eq('id', obraId);
+      if (error) throw error;
+      if (editingObraId === obraId) {
+        handleCancelEditObra();
+      }
+      setConfirmDeleteObraId(null);
+      setObraFeedback({ type: 'success', message: 'Obra eliminada correctamente.' });
+      await fetchObras();
+      await fetchInitialData();
+    } catch (err: any) {
+      setObraFeedback({ type: 'error', message: err.message || 'Error al eliminar la obra.' });
+    } finally {
+      setSavingObra(false);
+    }
+  };
 
   const handleLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -2616,6 +2868,160 @@ function ConfigView({ categories, fetchInitialData, reportIntro, setReportIntro,
               </div>
             ))}
           </div>
+        </div>
+      </section>
+      <section className="flex flex-col gap-6 md:gap-8 lg:col-span-2">
+        <div className="bg-white p-6 md:p-10 rounded-2xl md:rounded-[3rem] border border-slate-200 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6 md:mb-8 border-b border-slate-50 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                <Building2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-xl md:text-2xl font-black">Gestión de Obras</h3>
+                <p className="text-xs md:text-sm text-slate-500">Administra los códigos y descripciones de obras registrados en el sistema.</p>
+              </div>
+            </div>
+            <span className="text-[11px] font-bold bg-slate-100 text-slate-600 px-3 py-1 rounded-full self-start sm:self-auto">
+              {obras.length} {obras.length === 1 ? 'obra registrada' : 'obras registradas'}
+            </span>
+          </div>
+
+          <form onSubmit={handleSaveObra} className={`p-4 md:p-6 rounded-2xl border mb-6 md:mb-8 transition-colors ${editingObraId ? 'bg-amber-50/40 border-amber-200' : 'bg-slate-50/70 border-slate-200'}`}>
+            <div className="flex items-center justify-between mb-4">
+              <span className="text-xs font-black uppercase tracking-wider text-slate-700">
+                {editingObraId ? 'Editar Obra Seleccionada' : 'Nueva Obra'}
+              </span>
+              {editingObraId && (
+                <button
+                  type="button"
+                  onClick={handleCancelEditObra}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" /> Cancelar edición
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
+              <div className="sm:col-span-4">
+                <Input
+                  label="Código"
+                  placeholder="Ej. UO332"
+                  value={obraCodigo}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setObraCodigo(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="sm:col-span-5">
+                <Input
+                  label="Descripción"
+                  placeholder="Nombre o descripción de la obra..."
+                  value={obraDescripcion}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setObraDescripcion(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="sm:col-span-3 flex gap-2">
+                <Button
+                  type="submit"
+                  disabled={savingObra || !obraCodigo.trim() || !obraDescripcion.trim()}
+                  className={`w-full h-10 ${editingObraId ? 'bg-amber-600 hover:bg-amber-700' : ''}`}
+                >
+                  {editingObraId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                  {savingObra ? 'Guardando...' : (editingObraId ? 'Actualizar' : 'Agregar')}
+                </Button>
+              </div>
+            </div>
+
+            {obraFeedback && (
+              <div className={`mt-4 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between ${
+                obraFeedback.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-red-50 text-red-700 border border-red-200'
+              }`}>
+                <span>{obraFeedback.message}</span>
+                <button type="button" onClick={() => setObraFeedback(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </form>
+
+          {obras.length > 0 ? (
+            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+              {obras.map((obra) => (
+                <div
+                  key={obra.id}
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 md:p-4 rounded-xl md:rounded-2xl border transition-all ${
+                    editingObraId === obra.id
+                      ? 'bg-amber-50/50 border-amber-300'
+                      : 'bg-slate-50 border-slate-100 hover:bg-white hover:border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <span className="text-[11px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-700 px-2.5 py-1 rounded-lg shrink-0">
+                      {obra.codigo || 'SIN CÓDIGO'}
+                    </span>
+                    <span className="text-xs md:text-sm font-semibold text-slate-800 break-words">
+                      {obra.descripcion || 'Sin descripción'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+                    {confirmDeleteObraId === obra.id ? (
+                      <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
+                        <span className="text-[11px] font-bold text-red-700">¿Eliminar?</span>
+                        <button
+                          type="button"
+                          disabled={savingObra}
+                          onClick={() => handleDeleteObra(obra.id)}
+                          className="text-[11px] font-black text-white bg-red-600 hover:bg-red-700 px-2 py-0.5 rounded cursor-pointer"
+                        >
+                          Sí
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingObra}
+                          onClick={() => setConfirmDeleteObraId(null)}
+                          className="text-[11px] font-bold text-slate-600 hover:text-slate-900 px-1.5 py-0.5 rounded cursor-pointer"
+                        >
+                          No
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditObra(obra)}
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                            editingObraId === obra.id
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'bg-white border border-slate-200 text-slate-400 hover:text-indigo-600 hover:border-indigo-200'
+                          }`}
+                          title="Editar obra"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteObraId(obra.id)}
+                          className="w-8 h-8 bg-white border border-slate-200 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-600 hover:border-red-200 transition-colors cursor-pointer"
+                          title="Eliminar obra"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-8 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+              <p className="text-xs md:text-sm text-slate-400 font-medium">No hay obras registradas aún. Utiliza el formulario superior para agregar la primera.</p>
+            </div>
+          )}
         </div>
       </section>
     </motion.div>
