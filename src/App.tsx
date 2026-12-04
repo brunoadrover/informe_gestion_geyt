@@ -460,12 +460,7 @@ export default function App() {
     });
 
     for (const obraGroup of sortedObraKeys) {
-      const eventsInObra = groupedData[obraGroup].sort((a, b) => {
-        if (!a.latestEstimate && !b.latestEstimate) return 0;
-        if (!a.latestEstimate) return 1;
-        if (!b.latestEstimate) return -1;
-        return new Date(b.latestEstimate).getTime() - new Date(a.latestEstimate).getTime();
-      });
+      const eventsInObra = groupedData[obraGroup];
 
       // Cada obra comienza en una página nueva
       doc.addPage(); 
@@ -481,231 +476,270 @@ export default function App() {
       doc.setFont("helvetica", "bold");
       doc.setTextColor(67, 56, 202); // indigo-700
       doc.text(`OBRA: ${obraGroup.toUpperCase()}`, 18, currentY + 6.8);
-      currentY += 16;
+      currentY += 15;
 
-      for (let evIdx = 0; evIdx < eventsInObra.length; evIdx++) {
-        const ev = eventsInObra[evIdx];
-        ensureSpace(24);
+      // Agrupar eventos (y sus temas) por categoría dentro de la obra
+      const eventsByCat: { [cat: string]: typeof eventsInObra } = eventsInObra.reduce((acc: any, ev) => {
+        const catKey = ev.categoria || 'Sin Categoría';
+        if (!acc[catKey]) acc[catKey] = [];
+        acc[catKey].push(ev);
+        return acc;
+      }, {});
 
-        // Título del Evento
-        doc.setFontSize(10.5);
+      const sortedCatKeys = Object.keys(eventsByCat).sort((a, b) => a.localeCompare(b));
+
+      for (let catIdx = 0; catIdx < sortedCatKeys.length; catIdx++) {
+        const catName = sortedCatKeys[catIdx];
+        const eventsInCat = eventsByCat[catName].sort((a, b) => {
+          if (!a.latestEstimate && !b.latestEstimate) return 0;
+          if (!a.latestEstimate) return 1;
+          if (!b.latestEstimate) return -1;
+          return new Date(b.latestEstimate).getTime() - new Date(a.latestEstimate).getTime();
+        });
+
+        ensureSpace(26);
+
+        // Sub-encabezado de Categoría dentro de la Obra
+        doc.setFillColor(241, 245, 249); // slate-100
+        doc.setDrawColor(203, 213, 225); // slate-300
+        doc.setLineWidth(0.25);
+        doc.roundedRect(14, currentY, 182, 7.5, 1, 1, 'FD');
+
+        doc.setFontSize(9.5);
         doc.setFont("helvetica", "bold");
-        doc.setTextColor(15, 23, 42); // slate-900
-        const splitEvTitle = doc.splitTextToSize(`EVENTO: ${ev.titulo.toUpperCase()}`, 180);
-        doc.text(splitEvTitle, 14, currentY);
-        currentY += (splitEvTitle.length * 4.8) + 1;
+        doc.setTextColor(51, 65, 85); // slate-700
+        doc.text(`CATEGORÍA: ${catName.toUpperCase()}`, 18, currentY + 5.1);
+        currentY += 12;
 
-        // Metadatos continuos del Evento con badge de estado y categoría
-        doc.setFontSize(8);
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(100, 116, 139);
-        doc.text("Estado:", 14, currentY);
-        const evBadgeW = drawStatusBadge(ev.estado, 26, currentY);
+        for (let evIdx = 0; evIdx < eventsInCat.length; evIdx++) {
+          const ev = eventsInCat[evIdx];
+          ensureSpace(24);
 
-        const evMetaX = 26 + evBadgeW + 4;
-        doc.setFontSize(8);
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(71, 85, 105);
-        const estFin = ev.fecha_cierre ? format(new Date(ev.fecha_cierre), 'dd/MM/yyyy') : 'Sin definir';
-        const evMeta = `|  Categoría: ${ev.categoria || 'General'}  |  Supervisor: ${ev.supervisor || 'No asignado'}  |  Inicio: ${format(new Date(ev.fecha_inicio), 'dd/MM/yyyy')}  |  Fin: ${estFin}`;
-        const splitMeta = doc.splitTextToSize(evMeta, 196 - evMetaX);
-        doc.text(splitMeta, evMetaX, currentY);
-        currentY += (splitMeta.length * 4) + 1.5;
+          // Título del Evento
+          doc.setFontSize(10.5);
+          doc.setFont("helvetica", "bold");
+          doc.setTextColor(15, 23, 42); // slate-900
+          const splitEvTitle = doc.splitTextToSize(`EVENTO: ${ev.titulo.toUpperCase()}`, 180);
+          doc.text(splitEvTitle, 14, currentY);
+          currentY += (splitEvTitle.length * 4.8) + 1;
 
-        // Descripción del Evento
-        if (ev.descripcion) {
+          // Metadatos continuos del Evento con badge de estado
           doc.setFontSize(8);
-          doc.setFont("helvetica", "italic");
+          doc.setFont("helvetica", "normal");
+          doc.setTextColor(100, 116, 139);
+          doc.text("Estado:", 14, currentY);
+          const evBadgeW = drawStatusBadge(ev.estado, 26, currentY);
+
+          const evMetaX = 26 + evBadgeW + 4;
+          doc.setFontSize(8);
+          doc.setFont("helvetica", "normal");
           doc.setTextColor(71, 85, 105);
-          const splitDesc = doc.splitTextToSize(ev.descripcion, 180);
-          ensureSpace(splitDesc.length * 4);
-          doc.text(splitDesc, 14, currentY);
-          currentY += (splitDesc.length * 4) + 3;
-        }
+          const estFin = ev.fecha_cierre ? format(new Date(ev.fecha_cierre), 'dd/MM/yyyy') : 'Sin definir';
+          const evMeta = `|  Supervisor: ${ev.supervisor || 'No asignado'}  |  Inicio: ${format(new Date(ev.fecha_inicio), 'dd/MM/yyyy')}  |  Fin: ${estFin}`;
+          const splitMeta = doc.splitTextToSize(evMeta, 196 - evMetaX);
+          doc.text(splitMeta, evMetaX, currentY);
+          currentY += (splitMeta.length * 4) + 1.5;
 
-        // Temas y sus Avances
-        const evSegs = followUps
-          .filter(s => s.id_eventos === ev.id)
-          .sort((a, b) => {
-            if (!a.fecha_finalizacion && !b.fecha_finalizacion) return 0;
-            if (!a.fecha_finalizacion) return 1;
-            if (!b.fecha_finalizacion) return -1;
-            return new Date(b.fecha_finalizacion).getTime() - new Date(a.fecha_finalizacion).getTime();
-          });
+          // Descripción del Evento
+          if (ev.descripcion) {
+            doc.setFontSize(8);
+            doc.setFont("helvetica", "italic");
+            doc.setTextColor(71, 85, 105);
+            const splitDesc = doc.splitTextToSize(ev.descripcion, 180);
+            ensureSpace(splitDesc.length * 4);
+            doc.text(splitDesc, 14, currentY);
+            currentY += (splitDesc.length * 4) + 3;
+          }
 
-        if (evSegs.length > 0) {
-          for (const s of evSegs) {
-            ensureSpace(20);
+          // Temas y sus Avances
+          const evSegs = followUps
+            .filter(s => s.id_eventos === ev.id)
+            .sort((a, b) => {
+              if (!a.fecha_finalizacion && !b.fecha_finalizacion) return 0;
+              if (!a.fecha_finalizacion) return 1;
+              if (!b.fecha_finalizacion) return -1;
+              return new Date(b.fecha_finalizacion).getTime() - new Date(a.fecha_finalizacion).getTime();
+            });
 
-            // Barra de acento para el tema
-            doc.setFillColor(99, 102, 241); // indigo-500
-            doc.rect(14, currentY - 2.8, 2, 7.5, 'F');
+          if (evSegs.length > 0) {
+            for (const s of evSegs) {
+              ensureSpace(20);
 
-            // Subtítulo del Tema
-            doc.setFontSize(9.5);
-            doc.setFont("helvetica", "bold");
-            doc.setTextColor(30, 41, 59); // slate-800
-            const temaTitle = `Tema: ${s.subtitulo || s.descripcion_avance || 'General'}`;
-            const splitTema = doc.splitTextToSize(temaTitle, 172);
-            doc.text(splitTema, 18, currentY);
-            currentY += (splitTema.length * 4.4) + 1;
+              // Barra de acento para el tema
+              doc.setFillColor(99, 102, 241); // indigo-500
+              doc.rect(14, currentY - 2.8, 2, 7.5, 'F');
 
-            // Datos del Tema: Responsable, Fecha, Fin Est. y Estado
-            doc.setFontSize(7.5);
-            doc.setFont("helvetica", "normal");
-            doc.setTextColor(100, 116, 139);
-            doc.text("Responsable: ", 18, currentY);
-            doc.setFont("helvetica", "bold");
-            doc.setTextColor(51, 65, 85);
-            const rText = s.responsable || 'No asignado';
-            doc.text(rText, 36, currentY);
-            const rWidth = doc.getTextWidth(rText);
-
-            const tMetaX = 36 + rWidth + 3;
-            doc.setFont("helvetica", "normal");
-            doc.setTextColor(100, 116, 139);
-            const tDates = `• Fecha: ${format(new Date(s.fecha), 'dd/MM/yyyy')}${s.fecha_finalizacion ? ` • Fin Est.: ${format(new Date(s.fecha_finalizacion), 'dd/MM/yyyy')}` : ''} • Estado: `;
-            doc.text(tDates, tMetaX, currentY);
-            const tDatesW = doc.getTextWidth(tDates);
-            drawStatusBadge(s.estado, tMetaX + tDatesW, currentY);
-            currentY += 5;
-
-            // Recursos u Observaciones si existen
-            if (s.recursos || s.observaciones) {
-              doc.setFontSize(7.5);
-              doc.setFont("helvetica", "italic");
-              doc.setTextColor(100, 116, 139);
-              if (s.recursos) {
-                const splitRec = doc.splitTextToSize(`Recursos: ${s.recursos}`, 172);
-                ensureSpace(splitRec.length * 3.8);
-                doc.text(splitRec, 18, currentY);
-                currentY += splitRec.length * 3.8;
-              }
-              if (s.observaciones) {
-                const splitObs = doc.splitTextToSize(`Observaciones: ${s.observaciones}`, 172);
-                ensureSpace(splitObs.length * 3.8);
-                doc.text(splitObs, 18, currentY);
-                currentY += splitObs.length * 3.8;
-              }
-              currentY += 1;
-            }
-
-            // Listado de Avances del Tema
-            const temaAvances = avances
-              .filter(a => a.id_temas === s.id)
-              .sort((a, b) => new Date(a.fecha).getTime() - new Date(b.fecha).getTime());
-
-            if (temaAvances.length > 0) {
-              ensureSpace(8);
-              doc.setFontSize(8);
+              // Subtítulo del Tema
+              doc.setFontSize(9.5);
               doc.setFont("helvetica", "bold");
-              doc.setTextColor(71, 85, 105);
-              doc.text("Avances registrados:", 18, currentY);
-              currentY += 4.5;
+              doc.setTextColor(30, 41, 59); // slate-800
+              const temaTitle = `Tema: ${s.subtitulo || s.descripcion_avance || 'General'}`;
+              const splitTema = doc.splitTextToSize(temaTitle, 172);
+              doc.text(splitTema, 18, currentY);
+              currentY += (splitTema.length * 4.4) + 1;
 
-              for (const a of temaAvances) {
-                const splitAvDesc = doc.splitTextToSize(a.descripcion, 150);
-                const blockH = 4.2 + (splitAvDesc.length * 3.8) + 2;
-                ensureSpace(blockH);
-
-                // Viñeta
-                doc.setFontSize(8);
-                doc.setFont("helvetica", "bold");
-                doc.setTextColor(148, 163, 184);
-                doc.text("•", 20, currentY);
-
-                // Badge de Importancia coloreado según su nivel
-                const impW = drawImportanceBadge(a.importancia || 'MEDIA', 23, currentY);
-
-                // Fecha y Responsable del avance
-                doc.setFontSize(7.5);
-                doc.setFont("helvetica", "bold");
-                doc.setTextColor(71, 85, 105);
-                const aDate = format(new Date(a.fecha), 'dd/MM/yyyy');
-                doc.text(aDate, 23 + impW + 2.5, currentY);
-
-                if (a.responsable) {
-                  doc.setFont("helvetica", "normal");
-                  doc.setTextColor(100, 116, 139);
-                  doc.text(`(${a.responsable})`, 23 + impW + 2.5 + doc.getTextWidth(aDate) + 2, currentY);
-                }
-                currentY += 3.8;
-
-                // Texto del avance indentado
-                doc.setFontSize(8);
-                doc.setFont("helvetica", "normal");
-                doc.setTextColor(30, 41, 59); // slate-800
-                doc.text(splitAvDesc, 26, currentY);
-                currentY += (splitAvDesc.length * 3.8) + 2.2;
-              }
-            } else {
+              // Datos del Tema: Responsable, Fecha, Fin Est. y Estado
               doc.setFontSize(7.5);
-              doc.setFont("helvetica", "italic");
-              doc.setTextColor(148, 163, 184);
-              doc.text("• Sin avances puntuales registrados para este tema.", 20, currentY);
-              currentY += 4;
-            }
+              doc.setFont("helvetica", "normal");
+              doc.setTextColor(100, 116, 139);
+              doc.text("Responsable: ", 18, currentY);
+              doc.setFont("helvetica", "bold");
+              doc.setTextColor(51, 65, 85);
+              const rText = s.responsable || 'No asignado';
+              doc.text(rText, 36, currentY);
+              const rWidth = doc.getTextWidth(rText);
 
-            // Evidencia fotográfica asociada al tema
-            if (s.image_url) {
-              try {
-                const imgData = await new Promise<string>((resolve, reject) => {
-                  const img = new Image();
-                  img.crossOrigin = "Anonymous";
-                  img.onload = () => {
-                    const canvas = document.createElement("canvas");
-                    canvas.width = img.width;
-                    canvas.height = img.height;
-                    const ctx = canvas.getContext("2d");
-                    ctx?.drawImage(img, 0, 0);
-                    resolve(canvas.toDataURL("image/jpeg"));
-                  };
-                  img.onerror = reject;
-                  img.src = s.image_url!;
-                });
+              const tMetaX = 36 + rWidth + 3;
+              doc.setFont("helvetica", "normal");
+              doc.setTextColor(100, 116, 139);
+              const tDates = `• Fecha: ${format(new Date(s.fecha), 'dd/MM/yyyy')}${s.fecha_finalizacion ? ` • Fin Est.: ${format(new Date(s.fecha_finalizacion), 'dd/MM/yyyy')}` : ''} • Estado: `;
+              doc.text(tDates, tMetaX, currentY);
+              const tDatesW = doc.getTextWidth(tDates);
+              drawStatusBadge(s.estado, tMetaX + tDatesW, currentY);
+              currentY += 5;
 
-                const imgProps = (doc as any).getImageProperties(imgData);
-                const maxWidth = 160;
-                // Reducido al 80% del tamaño previo
-                const imgWidth = Math.min(maxWidth, (imgProps.width / 4) * 3) * 0.8;
-                const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
-
-                // Si excede el tamaño disponible en la página, se pasa a la siguiente
-                if (currentY + imgHeight + 12 > 275) {
-                  doc.addPage();
-                  currentY = 20;
-                }
-
-                doc.setFontSize(7);
+              // Recursos u Observaciones si existen
+              if (s.recursos || s.observaciones) {
+                doc.setFontSize(7.5);
                 doc.setFont("helvetica", "italic");
                 doc.setTextColor(100, 116, 139);
-                doc.text(`Evidencia fotográfica - ${s.subtitulo || 'Tema'} (${format(new Date(s.fecha), 'dd/MM/yyyy')}):`, 18, currentY);
-                currentY += 3;
-
-                doc.addImage(imgData, 'JPEG', 18, currentY, imgWidth, imgHeight);
-                currentY += imgHeight + 5;
-              } catch (e) {
-                console.error("Error al renderizar imagen de tema en PDF", e);
+                if (s.recursos) {
+                  const splitRec = doc.splitTextToSize(`Recursos: ${s.recursos}`, 172);
+                  ensureSpace(splitRec.length * 3.8);
+                  doc.text(splitRec, 18, currentY);
+                  currentY += splitRec.length * 3.8;
+                }
+                if (s.observaciones) {
+                  const splitObs = doc.splitTextToSize(`Observaciones: ${s.observaciones}`, 172);
+                  ensureSpace(splitObs.length * 3.8);
+                  doc.text(splitObs, 18, currentY);
+                  currentY += splitObs.length * 3.8;
+                }
+                currentY += 1;
               }
-            }
 
-            currentY += 3;
+              // Listado de los últimos 2 Avances del Tema únicamente
+              const allTemaAvances = avances
+                .filter(a => a.id_temas === s.id)
+                .sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime());
+              const temaAvances = allTemaAvances.slice(0, 2);
+
+              if (temaAvances.length > 0) {
+                ensureSpace(8);
+                doc.setFontSize(8);
+                doc.setFont("helvetica", "bold");
+                doc.setTextColor(71, 85, 105);
+                doc.text(allTemaAvances.length > 2 ? "Últimos 2 avances registrados:" : "Avances registrados:", 18, currentY);
+                currentY += 4.5;
+
+                for (const a of temaAvances) {
+                  const splitAvDesc = doc.splitTextToSize(a.descripcion, 150);
+                  const blockH = 4.2 + (splitAvDesc.length * 3.8) + 2;
+                  ensureSpace(blockH);
+
+                  // Viñeta
+                  doc.setFontSize(8);
+                  doc.setFont("helvetica", "bold");
+                  doc.setTextColor(148, 163, 184);
+                  doc.text("•", 20, currentY);
+
+                  // Badge de Importancia coloreado según su nivel
+                  const impW = drawImportanceBadge(a.importancia || 'MEDIA', 23, currentY);
+
+                  // Fecha y Responsable del avance
+                  doc.setFontSize(7.5);
+                  doc.setFont("helvetica", "bold");
+                  doc.setTextColor(71, 85, 105);
+                  const aDate = format(new Date(a.fecha), 'dd/MM/yyyy');
+                  doc.text(aDate, 23 + impW + 2.5, currentY);
+
+                  if (a.responsable) {
+                    doc.setFont("helvetica", "normal");
+                    doc.setTextColor(100, 116, 139);
+                    doc.text(`(${a.responsable})`, 23 + impW + 2.5 + doc.getTextWidth(aDate) + 2, currentY);
+                  }
+                  currentY += 3.8;
+
+                  // Texto del avance indentado
+                  doc.setFontSize(8);
+                  doc.setFont("helvetica", "normal");
+                  doc.setTextColor(30, 41, 59); // slate-800
+                  doc.text(splitAvDesc, 26, currentY);
+                  currentY += (splitAvDesc.length * 3.8) + 2.2;
+                }
+              } else {
+                doc.setFontSize(7.5);
+                doc.setFont("helvetica", "italic");
+                doc.setTextColor(148, 163, 184);
+                doc.text("• Sin avances puntuales registrados para este tema.", 20, currentY);
+                currentY += 4;
+              }
+
+              // Evidencia fotográfica asociada al tema
+              if (s.image_url) {
+                try {
+                  const imgData = await new Promise<string>((resolve, reject) => {
+                    const img = new Image();
+                    img.crossOrigin = "Anonymous";
+                    img.onload = () => {
+                      const canvas = document.createElement("canvas");
+                      canvas.width = img.width;
+                      canvas.height = img.height;
+                      const ctx = canvas.getContext("2d");
+                      ctx?.drawImage(img, 0, 0);
+                      resolve(canvas.toDataURL("image/jpeg"));
+                    };
+                    img.onerror = reject;
+                    img.src = s.image_url!;
+                  });
+
+                  const imgProps = (doc as any).getImageProperties(imgData);
+                  const maxWidth = 160;
+                  // Reducido al 80% del tamaño previo
+                  const imgWidth = Math.min(maxWidth, (imgProps.width / 4) * 3) * 0.8;
+                  const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
+
+                  // Si excede el tamaño disponible en la página, se pasa a la siguiente
+                  if (currentY + imgHeight + 12 > 275) {
+                    doc.addPage();
+                    currentY = 20;
+                  }
+
+                  doc.setFontSize(7);
+                  doc.setFont("helvetica", "italic");
+                  doc.setTextColor(100, 116, 139);
+                  doc.text(`Evidencia fotográfica - ${s.subtitulo || 'Tema'} (${format(new Date(s.fecha), 'dd/MM/yyyy')}):`, 18, currentY);
+                  currentY += 3;
+
+                  doc.addImage(imgData, 'JPEG', 18, currentY, imgWidth, imgHeight);
+                  currentY += imgHeight + 5;
+                } catch (e) {
+                  console.error("Error al renderizar imagen de tema en PDF", e);
+                }
+              }
+
+              currentY += 3;
+            }
+          } else {
+            doc.setFontSize(8);
+            doc.setFont("helvetica", "italic");
+            doc.setTextColor(148, 163, 184);
+            doc.text("Sin temas registrados para este evento.", 18, currentY);
+            currentY += 5;
           }
-        } else {
-          doc.setFontSize(8);
-          doc.setFont("helvetica", "italic");
-          doc.setTextColor(148, 163, 184);
-          doc.text("Sin temas registrados para este evento.", 18, currentY);
-          currentY += 5;
+
+          // Línea divisoria tenue entre eventos de la misma categoría
+          if (evIdx < eventsInCat.length - 1) {
+            ensureSpace(6);
+            doc.setDrawColor(226, 232, 240); // slate-200
+            doc.setLineWidth(0.3);
+            doc.line(14, currentY, 196, currentY);
+            currentY += 6;
+          }
         }
 
-        // Línea divisoria tenue entre eventos de la misma obra
-        if (evIdx < eventsInObra.length - 1) {
-          ensureSpace(6);
-          doc.setDrawColor(226, 232, 240); // slate-200
-          doc.setLineWidth(0.3);
-          doc.line(14, currentY, 196, currentY);
-          currentY += 6;
+        if (catIdx < sortedCatKeys.length - 1) {
+          currentY += 5;
         }
       }
       currentY += 4;
