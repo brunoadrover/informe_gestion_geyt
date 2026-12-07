@@ -4,7 +4,7 @@ import {
   Plus, Search, FileText, Settings, History, LogOut, 
   ChevronRight, Calendar, User, Tag, CheckCircle2, 
   Trash2, Edit3, Save, X, ArrowLeft, Download, ShieldCheck,
-  Menu, Image as ImageIcon, Camera, ImagePlus, Building2
+  Menu, Image as ImageIcon, Camera, ImagePlus, Building2, Filter
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -115,16 +115,55 @@ export default function App() {
   const [reportTitle, setReportTitle] = useState<string>("REPORTE ESTRATÉGICO DE GESTIÓN Y SEGUIMIENTO");
   const [reportLogoUrl, setReportLogoUrl] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [filterObra, setFilterObra] = useState('');
+  const [filterEstado, setFilterEstado] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+
+  const [logoLoadError, setLogoLoadError] = useState(false);
 
   useEffect(() => {
     const savedUser = localStorage.getItem('gest_user');
     if (savedUser) setUser(JSON.parse(savedUser));
+
+    const fetchLoginLogo = async () => {
+      try {
+        const { data } = await supabase
+          .from('configuracion')
+          .select('valor')
+          .eq('id', 'report_logo_url')
+          .maybeSingle();
+
+        if (data?.valor) {
+          setLogoLoadError(false);
+          setReportLogoUrl(data.valor);
+          return;
+        }
+
+        const { data: bucketFiles } = await supabase.storage
+          .from('imagenes')
+          .list('config', { limit: 1, sortBy: { column: 'created_at', order: 'desc' } });
+
+        if (bucketFiles && bucketFiles.length > 0) {
+          const { data: publicUrlData } = supabase.storage
+            .from('imagenes')
+            .getPublicUrl(`config/${bucketFiles[0].name}`);
+          if (publicUrlData?.publicUrl) {
+            setLogoLoadError(false);
+            setReportLogoUrl(publicUrlData.publicUrl);
+          }
+        }
+      } catch (err) {
+        console.error('Error loading login logo:', err);
+      }
+    };
+
+    fetchLoginLogo();
   }, []);
 
   useEffect(() => {
@@ -137,13 +176,23 @@ export default function App() {
     if (!user) return;
     setDataLoading(true);
     try {
-      // 1. Cargamos datos que no dependen de la sesión de forma paralela
-      const [{ data: cats }, { data: sts }, { data: configs }, { data: allUsers }, { data: obrasData }] = await Promise.all([
+      // 1. Cargamos toda la información de la base de datos en paralelo (visible para todos los usuarios)
+      const [
+        { data: cats },
+        { data: sts },
+        { data: configs },
+        { data: obrasData },
+        { data: evs },
+        { data: temasData },
+        { data: avs }
+      ] = await Promise.all([
         supabase.from('categorias').select('*'),
         supabase.from('estado').select('*'),
         supabase.from('configuracion').select('*').then(res => res, () => ({ data: null })),
-        supabase.from('usuarios').select('id, nombre, correo').then(res => res, () => ({ data: null })),
-        supabase.from('obras').select('*').order('codigo', { ascending: true }).then(res => res, () => ({ data: null }))
+        supabase.from('obras').select('*').order('codigo', { ascending: true }).then(res => res, () => ({ data: null })),
+        supabase.from('eventos').select('*').order('fecha_inicio', { ascending: false }),
+        supabase.from('temas').select('*').order('fecha', { ascending: false }),
+        supabase.from('avances').select('*').order('fecha', { ascending: false })
       ]);
       
       setCategories(cats || []);
@@ -157,81 +206,20 @@ export default function App() {
         
         if (intro) setReportIntro(intro.valor);
         if (title) setReportTitle(title.valor);
-        if (logo && logo.valor) setReportLogoUrl(logo.valor);
-      }
-
-      // 2. Determinamos los IDs de usuarios asociados
-      // Jorge Zecchin y Martin Adrover comparten la visualización de los mismos registros
-      const currentUserName = (user.nombre || '').toLowerCase();
-      const currentUserEmail = (user.correo || '').toLowerCase();
-
-      const isJorgeZecchin = 
-        currentUserName.includes('zecchin') || 
-        currentUserEmail.includes('jzecchin') || 
-        user.id === 'e84ad633-03c7-48d9-9f3c-397c54277bf0';
-
-      const isMartinAdrover = 
-        currentUserName.includes('adrover') || 
-        currentUserEmail.includes('madrover') || 
-        user.id === 'ee3b9b6a-aaf2-41e6-8e89-2f05104883d0';
-
-      let targetUserIds = [user.id];
-
-      if (isJorgeZecchin || isMartinAdrover) {
-        const martinUser = allUsers?.find(u => 
-          u.nombre?.toLowerCase().includes('adrover') || 
-          u.correo?.toLowerCase().includes('madrover')
-        );
-        const jorgeUser = allUsers?.find(u => 
-          u.nombre?.toLowerCase().includes('zecchin') || 
-          u.correo?.toLowerCase().includes('jzecchin')
-        );
-
-        const martinId = martinUser?.id || 'ee3b9b6a-aaf2-41e6-8e89-2f05104883d0';
-        const jorgeId = jorgeUser?.id || 'e84ad633-03c7-48d9-9f3c-397c54277bf0';
-
-        targetUserIds = Array.from(new Set([user.id, martinId, jorgeId]));
-      }
-
-      // 3. Cargamos los eventos de los usuarios correspondientes
-      const { data: evs } = await supabase
-        .from('eventos')
-        .select('*')
-        .in('usuario_id', targetUserIds)
-        .order('fecha_inicio', { ascending: false });
-      
-      const userEvents = evs || [];
-      setEvents(userEvents);
-
-      if (userEvents.length > 0) {
-        const eventIds = userEvents.map(e => e.id);
-        const { data: temasData } = await supabase
-          .from('temas')
-          .select('*')
-          .in('id_eventos', eventIds)
-          .order('fecha', { ascending: false });
-        
-        const mappedTemas = (temasData || []).map(t => ({
-          ...t,
-          descripcion_avance: t.subtitulo
-        }));
-        setFollowUps(mappedTemas);
-
-        const temaIds = mappedTemas.map(t => t.id);
-        if (temaIds.length > 0) {
-          const { data: avs } = await supabase
-            .from('avances')
-            .select('*')
-            .in('id_temas', temaIds)
-            .order('fecha', { ascending: false });
-          setAvances(avs || []);
-        } else {
-          setAvances([]);
+        if (logo && logo.valor) {
+          setLogoLoadError(false);
+          setReportLogoUrl(logo.valor);
         }
-      } else {
-        setFollowUps([]);
-        setAvances([]);
       }
+
+      setEvents(evs || []);
+
+      const mappedTemas = (temasData || []).map(t => ({
+        ...t,
+        descripcion_avance: t.subtitulo
+      }));
+      setFollowUps(mappedTemas);
+      setAvances(avs || []);
     } catch (error) {
       console.error("Error fetching data:", error);
     } finally {
@@ -242,16 +230,15 @@ export default function App() {
   const login = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoggingIn(true);
+    setLoginError(null);
     const formData = new FormData(e.target as HTMLFormElement);
     const correo = (formData.get('correo') as string || '').trim();
-    const password = (formData.get('password') as string || '').trim();
 
     try {
       const { data, error } = await supabase
         .from('usuarios')
         .select('*')
         .ilike('correo', correo)
-        .eq('password', password)
         .maybeSingle();
 
       if (error) throw error;
@@ -259,13 +246,12 @@ export default function App() {
       if (data) {
         setUser(data);
         localStorage.setItem('gest_user', JSON.stringify(data));
-        fetchInitialData();
       } else {
-        alert("Credenciales inválidas. Por favor verifique el correo y la contraseña.");
+        setLoginError("El correo ingresado no se encuentra registrado en el sistema.");
       }
     } catch (err: any) {
       console.error("Login error:", err);
-      alert("Error al conectar con la base de datos.");
+      setLoginError("Error al conectar con la base de datos.");
     } finally {
       setIsLoggingIn(false);
     }
@@ -805,21 +791,58 @@ export default function App() {
     return `${obra.codigo} - ${obra.descripcion}`;
   };
 
+  const viewEvents = useMemo(() => {
+    return events.filter(ev =>
+      view === 'history' ? ev.estado === 'FINALIZADO' : ev.estado !== 'FINALIZADO'
+    );
+  }, [events, view]);
+
+  const availableStates = useMemo(() => {
+    const set = new Set<string>();
+    states.forEach(s => {
+      if (view === 'history') {
+        if (s.estado === 'FINALIZADO') set.add(s.estado);
+      } else if (s.estado !== 'FINALIZADO') {
+        set.add(s.estado);
+      }
+    });
+    viewEvents.forEach(ev => {
+      if (ev.estado) set.add(ev.estado);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [states, viewEvents, view]);
+
+  const hasUnassignedEventsInView = useMemo(() => {
+    return viewEvents.some(ev => !ev.obra_id);
+  }, [viewEvents]);
+
   const filteredEvents = useMemo(() => {
-    return events.filter(ev => {
-      const search = searchTerm.toLowerCase();
+    return viewEvents.filter(ev => {
+      const search = searchTerm.trim().toLowerCase();
       const obraText = getObraLabel(ev.obra_id).toLowerCase();
       
-      const matchesSearch = ev.titulo.toLowerCase().includes(search) || 
-                           ev.descripcion.toLowerCase().includes(search) ||
-                           ev.categoria.toLowerCase().includes(search) ||
-                           ev.supervisor.toLowerCase().includes(search) ||
+      const matchesSearch = !search ||
+                           (ev.titulo || '').toLowerCase().includes(search) || 
+                           (ev.descripcion || '').toLowerCase().includes(search) ||
+                           (ev.categoria || '').toLowerCase().includes(search) ||
+                           (ev.supervisor || '').toLowerCase().includes(search) ||
+                           (ev.estado || '').toLowerCase().includes(search) ||
                            obraText.includes(search);
-      
-      if (view === 'history') return matchesSearch && ev.estado === 'FINALIZADO';
-      return matchesSearch && ev.estado !== 'FINALIZADO';
+
+      const matchesObra = !filterObra || (filterObra === '__sin_obra__' ? !ev.obra_id : ev.obra_id === filterObra);
+      const matchesEstado = !filterEstado || ev.estado === filterEstado;
+
+      return matchesSearch && matchesObra && matchesEstado;
     });
-  }, [events, searchTerm, view, obrasMap]);
+  }, [viewEvents, searchTerm, filterObra, filterEstado, obrasMap]);
+
+  const hasActiveFilters = Boolean(searchTerm.trim() || filterObra || filterEstado);
+
+  const clearAllFilters = () => {
+    setSearchTerm('');
+    setFilterObra('');
+    setFilterEstado('');
+  };
 
   const groupedEvents = useMemo(() => {
     return filteredEvents.reduce((acc: { [key: string]: Evento[] }, event) => {
@@ -869,18 +892,41 @@ export default function App() {
           className="w-full max-w-sm bg-white p-10 rounded-2xl shadow-xl border border-slate-200"
         >
           <div className="flex flex-col items-center mb-10">
-            <div className="w-16 h-16 bg-indigo-600 rounded-2xl flex items-center justify-center text-white mb-6 shadow-lg">
-              <ShieldCheck className="w-8 h-8" />
-            </div>
+            {reportLogoUrl && !logoLoadError ? (
+              <div className="w-full max-w-[220px] h-20 flex items-center justify-center mb-6">
+                <img
+                  src={reportLogoUrl}
+                  alt="Logotipo Informe Gestión"
+                  onError={() => setLogoLoadError(true)}
+                  className="max-w-full max-h-full object-contain"
+                />
+              </div>
+            ) : (
+              <div className="w-16 h-16 bg-indigo-600 rounded-2xl flex items-center justify-center text-white mb-6 shadow-lg">
+                <ShieldCheck className="w-8 h-8" />
+              </div>
+            )}
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Informe Gestión</h1>
             <p className="text-slate-500 font-medium mt-1">Acceso al Sistema</p>
           </div>
           
           <form onSubmit={login} className="flex flex-col gap-5">
             <div className="space-y-4">
-              <Input name="correo" label="Usuario / Correo" type="email" required icon={User} placeholder="usuario@ejemplo.com" />
-              <Input name="password" label="Contraseña" type="password" required icon={ShieldCheck} />
+              <Input
+                name="correo"
+                label="Correo Electrónico"
+                type="email"
+                required
+                icon={User}
+                placeholder="usuario@broggio.com.ar"
+                onChange={() => loginError && setLoginError(null)}
+              />
             </div>
+            {loginError && (
+              <p className="text-xs font-bold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-center">
+                {loginError}
+              </p>
+            )}
             <Button type="submit" disabled={isLoggingIn} className="w-full h-11 text-base shadow-sm">
               {isLoggingIn ? 'Verificando...' : 'Entrar Ahora'}
             </Button>
@@ -925,8 +971,8 @@ export default function App() {
         </div>
         
         <nav className="flex-1 px-4 flex flex-col gap-1 pt-16 md:pt-0">
-          <NavItem active={view === 'dashboard' && !selectedEventId} onClick={() => { setView('dashboard'); setSelectedEventId(null); setMobileMenuOpen(false); }} icon={FileText} label="Dashboard" />
-          <NavItem active={view === 'history'} onClick={() => { setView('history'); setSelectedEventId(null); setMobileMenuOpen(false); }} icon={History} label="Historial / Finalizados" />
+          <NavItem active={view === 'dashboard' && !selectedEventId} onClick={() => { setView('dashboard'); setSelectedEventId(null); setFilterEstado(''); setMobileMenuOpen(false); }} icon={FileText} label="Dashboard" />
+          <NavItem active={view === 'history'} onClick={() => { setView('history'); setSelectedEventId(null); setFilterEstado(''); setMobileMenuOpen(false); }} icon={History} label="Historial / Finalizados" />
           <NavItem active={view === 'config'} onClick={() => { setView('config'); setSelectedEventId(null); setMobileMenuOpen(false); }} icon={Settings} label="Configuración" />
         </nav>
 
@@ -948,17 +994,16 @@ export default function App() {
 
       {/* Workspace Area */}
       <main className="flex-1 flex flex-col min-w-0 relative h-[calc(100vh-64px)] md:h-screen overflow-hidden">
-        <header className="h-auto md:h-16 bg-white border-b border-slate-200 flex flex-col md:flex-row items-center justify-between px-4 md:px-8 py-4 md:py-0 sticky top-0 z-20 shrink-0 shadow-sm gap-4">
-          <div className="relative w-full md:w-96 group">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 group-focus-within:text-indigo-500 transition-colors" />
-            <input 
-              type="text" 
-              placeholder="Buscar por evento, supervisor o responsable..." 
-              className="w-full bg-slate-50 border border-slate-200 rounded-md py-2 pl-10 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all font-medium text-slate-800"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
+        <header className="h-auto md:h-16 bg-white border-b border-slate-200 flex flex-col md:flex-row items-start md:items-center justify-between px-4 md:px-8 py-4 md:py-0 sticky top-0 z-20 shrink-0 shadow-sm gap-4">
+          <h2 className="text-base md:text-lg font-black text-slate-900 tracking-tight">
+            {selectedEventId
+              ? 'Detalle del Evento'
+              : view === 'config'
+                ? 'Configuración del Sistema'
+                : view === 'history'
+                  ? 'Historial de Eventos Finalizados'
+                  : 'Dashboard de Gestión'}
+          </h2>
           
           <div className="flex items-center gap-2 w-full md:w-auto">
             {view !== 'config' && !selectedEventId && (
@@ -1006,7 +1051,7 @@ export default function App() {
                 className="flex flex-col gap-6"
               >
                 {/* Stats Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 md:gap-6 mb-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 md:gap-6">
                   <div className="bg-white p-4 md:p-6 rounded-xl shadow-sm border border-slate-200">
                     <p className="text-[10px] md:text-xs text-slate-500 font-semibold uppercase tracking-wider mb-1">Proyectos Activos</p>
                     <p className="text-2xl md:text-3xl font-bold text-slate-900">{events.filter(e => e.estado !== 'FINALIZADO').length}</p>
@@ -1018,6 +1063,88 @@ export default function App() {
                   <div className="bg-white p-4 md:p-6 rounded-xl shadow-sm border border-slate-200">
                     <p className="text-[10px] md:text-xs text-slate-500 font-semibold uppercase tracking-wider mb-1">Finalizados</p>
                     <p className="text-2xl md:text-3xl font-bold text-indigo-600">{events.filter(e => e.estado === 'FINALIZADO').length}</p>
+                  </div>
+                </div>
+
+                {/* Search & Filter Bar */}
+                <div className="bg-white p-4 md:p-5 rounded-xl shadow-sm border border-slate-200 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
+                      <Filter className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Búsqueda y Filtros</span>
+                      {hasActiveFilters && (
+                        <span className="bg-indigo-50 text-indigo-700 text-[10px] font-bold px-2 py-0.5 rounded-full normal-case tracking-normal">
+                          {filteredEvents.length} {filteredEvents.length === 1 ? 'resultado' : 'resultados'}
+                        </span>
+                      )}
+                    </div>
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" /> Limpiar filtros
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="relative md:col-span-6 group">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 group-focus-within:text-indigo-500 transition-colors" />
+                      <input
+                        type="text"
+                        placeholder="Buscar por obra, título del evento, supervisor o estado..."
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg py-2 pl-9 pr-8 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all font-medium text-slate-800"
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                      />
+                      {searchTerm && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchTerm('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          title="Limpiar búsqueda"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        value={filterObra}
+                        onChange={(e) => setFilterObra(e.target.value)}
+                        aria-label="Filtrar por Obra"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg py-2 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all font-medium text-slate-700 cursor-pointer"
+                      >
+                        <option value="">Obra: Todas</option>
+                        {obras.map(o => (
+                          <option key={o.id} value={o.id}>
+                            {o.codigo} - {o.descripcion}
+                          </option>
+                        ))}
+                        {hasUnassignedEventsInView && (
+                          <option value="__sin_obra__">Sin Obra Asignada</option>
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <select
+                        value={filterEstado}
+                        onChange={(e) => setFilterEstado(e.target.value)}
+                        aria-label="Filtrar por Estado"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg py-2 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all font-medium text-slate-700 cursor-pointer"
+                      >
+                        <option value="">Estado: Todos</option>
+                        {availableStates.map(est => (
+                          <option key={est} value={est}>
+                            {est}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
 
@@ -1071,6 +1198,12 @@ export default function App() {
                          ))}
                        </div>
                      ))}
+                     {filteredEvents.length === 0 && (
+                       <div className="py-16 flex flex-col items-center justify-center text-slate-400">
+                         <FileText className="w-9 h-9 mb-3 opacity-10" />
+                         <p className="font-bold text-xs uppercase tracking-widest">No hay registros disponibles</p>
+                       </div>
+                     )}
                    </div>
 
                    <div className="hidden md:block overflow-x-auto">
@@ -1174,6 +1307,7 @@ export default function App() {
             states={states} 
             obras={obras}
             userId={user.id}
+            currentUser={user}
             onSuccess={() => { setIsModalOpen(false); fetchInitialData(); }}
           />
         )}
@@ -1443,7 +1577,7 @@ function EventCard({ event, onClick, index }: { event: Evento, onClick: () => vo
   );
 }
 
-function EventModal({ onClose, categories, states, obras, userId, onSuccess }: any) {
+function EventModal({ onClose, categories, states, obras, userId, currentUser, onSuccess }: any) {
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: any) => {
@@ -1507,7 +1641,7 @@ function EventModal({ onClose, categories, states, obras, userId, onSuccess }: a
             </select>
           </div>
           <Select name="categoria" label="Categoría" options={categories} required />
-          <Input name="supervisor" label="Supervisor" placeholder="Nombre del supervisor" required />
+          <Input name="supervisor" label="Supervisor" placeholder="Nombre del supervisor" defaultValue={currentUser?.nombre || ''} required />
           <Input name="fecha_inicio" label="Fecha de Inicio" type="date" required defaultValue={format(new Date(), 'yyyy-MM-dd')} />
           <Input name="fecha_cierre" label="Fecha Estimada Cierre" type="date" />
           <Select name="estado" label="Estado Inicial" options={states} defaultValue="PENDIENTE" required />
@@ -1552,7 +1686,7 @@ function EventDetail({ id, onBack, categories, states, obras, fetchInitialData, 
   const startEditingAvance = (av: Avance) => {
     setEditingAvance(av);
     setEditAvanceFecha(av.fecha);
-    setEditAvanceResp(av.responsable || '');
+    setEditAvanceResp(av.responsable || currentUser?.nombre || '');
     setEditAvanceImp(av.importancia || 'MEDIA');
     setEditAvanceDesc(av.descripcion);
   };
@@ -2085,7 +2219,7 @@ function FollowUpModal({ eventId, states, onClose, onSuccess, followUp, currentU
   // Inputs for adding or editing an avance inside the modal
   const [editingAvanceId, setEditingAvanceId] = useState<string | null>(null);
   const [newAvanceFecha, setNewAvanceFecha] = useState(format(new Date(), 'yyyy-MM-dd'));
-  const [newAvanceResp, setNewAvanceResp] = useState(currentUser?.nombre || followUp?.responsable || '');
+  const [newAvanceResp, setNewAvanceResp] = useState(currentUser?.nombre || '');
   const [newAvanceImp, setNewAvanceImp] = useState('MEDIA');
   const [newAvanceDesc, setNewAvanceDesc] = useState('');
   const [savingAvanceInModal, setSavingAvanceInModal] = useState(false);
@@ -2104,7 +2238,7 @@ function FollowUpModal({ eventId, states, onClose, onSuccess, followUp, currentU
   const handleStartEditAvanceInModal = (av: any) => {
     setEditingAvanceId(av.id);
     setNewAvanceFecha(av.fecha || format(new Date(), 'yyyy-MM-dd'));
-    setNewAvanceResp(av.responsable || '');
+    setNewAvanceResp(av.responsable || currentUser?.nombre || '');
     setNewAvanceImp(av.importancia || 'MEDIA');
     setNewAvanceDesc(av.descripcion || '');
   };
@@ -2112,7 +2246,7 @@ function FollowUpModal({ eventId, states, onClose, onSuccess, followUp, currentU
   const handleCancelEditAvanceInModal = () => {
     setEditingAvanceId(null);
     setNewAvanceFecha(format(new Date(), 'yyyy-MM-dd'));
-    setNewAvanceResp(currentUser?.nombre || followUp?.responsable || '');
+    setNewAvanceResp(currentUser?.nombre || '');
     setNewAvanceImp('MEDIA');
     setNewAvanceDesc('');
   };
@@ -2776,7 +2910,7 @@ function ConfigView({ categories, fetchInitialData, reportIntro, setReportIntro,
       id: crypto.randomUUID(),
       nombre: fd.get('nombre'),
       correo: fd.get('correo'),
-      password: fd.get('password')
+      password: '0000'
     });
     e.target.reset();
     const { data } = await supabase.from('usuarios').select('*');
@@ -2886,7 +3020,6 @@ function ConfigView({ categories, fetchInitialData, reportIntro, setReportIntro,
               <Input name="nombre" label="Nombre" placeholder="Nombre completo" required />
               <Input name="correo" label="Correo" type="email" placeholder="example@mail.com" required />
             </div>
-            <Input name="password" label="Contraseña de Acceso" type="password" required />
             <Button type="submit" disabled={loading} className="w-full h-11 md:h-12 rounded-xl mt-2 shadow-xl shadow-slate-900/5 text-xs md:text-sm">Registrar Nuevo Acceso</Button>
           </form>
           <div className="space-y-3 max-h-72 overflow-y-auto pr-2">
